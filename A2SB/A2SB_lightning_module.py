@@ -427,8 +427,7 @@ class STFTBridgeModel(LightningModule):
         return self.test_results
 
     def predict_step(self, batch, batch_idx):
-        breakpoint()
-        print("hello")
+        raise NotImplementedError("STFTBridgeModel.predict_step is not implemented")
 
     @torch.no_grad()
     def validation_step(self, batch, batch_idx, dataloader_idx=0):
