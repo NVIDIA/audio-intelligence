@@ -47,24 +47,20 @@ def wav_to_stft(wav: torch.Tensor, fft_size: int, hop_size: int, win_length: int
 
 def phase_R_to_channels(stft_R):
     """
-    converts B x H x W x 2 x 2 to B x 4 x H x W
+    Convert (..., H, W, 2, 2) to (..., 4, H, W) with or without a batch.
     """
-    if len(stft_R.shape) == 5:
-        return stft_R.reshape(*stft_R.shape[:3], 4).permute(0,3,1,2)
-    elif len(stft_R.shape) == 4:
-        return phase_R_to_channels(phase_R_to_channels.unsqueeze(-1))[0]
-    else:
-        print("unsupported dimensions")
-        exit(1)
+    if stft_R.ndim not in (4, 5) or stft_R.shape[-2:] != (2, 2):
+        raise ValueError("Expected phase matrices with shape (..., H, W, 2, 2)")
+    return stft_R.flatten(-2).movedim(-1, -3)
 
 
 def phase_channels_to_R(stft_channels):
     """
     inverse transformation for phase_R_to_channels
     """
-    stft_R_flat = stft_channels.permute(0, 2, 3, 1)
-    stft_R = stft_R_flat.reshape(*stft_R_flat.shape[:3], 2, 2)
-    return stft_R
+    if stft_channels.ndim not in (3, 4) or stft_channels.shape[-3] != 4:
+        raise ValueError("Expected phase channels with shape (..., 4, H, W)")
+    return stft_channels.movedim(-3, -1).unflatten(-1, (2, 2))
 
 
 def stft_mag_R_to_wav(stft_mag, stft_Rch, n_fft, hop_length, win_length, append_dc_term=True):
