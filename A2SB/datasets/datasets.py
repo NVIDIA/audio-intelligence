@@ -8,13 +8,13 @@
 
 import os
 import librosa
+import soundfile as sf
 import torch
 import csv
 import numpy as np
 from torchaudio import functional as F
 from typing import List, TypeVar
 from audio_transforms.transforms import apply_audio_transforms
-from math import floor
 from corruption.corruptions import UpsampleMask as UpsampleMask
 
 T = TypeVar("T")
@@ -132,26 +132,41 @@ class MixAudioDataset(torch.utils.data.Dataset):
         mapped_list = []
         for sample_idx, sample in enumerate(self.split_files):
             audio_filename, duration, sample_rate = sample
-            segment_time = float(self.segment_length) / float(self.sampling_rate) + 0.001
-            n_segments = int(np.floor(duration / segment_time))
-            for i in range(n_segments):
-                mapped_list.append((sample_idx, i * segment_time, (i + 1) * segment_time))
+            # Work in target samples so the stride equals the crop length.
+            # Convert to seconds only at the existing mapping boundary.
+            frames = round(duration * self.sampling_rate)
+            for i in range(frames // self.segment_length):
+                start = i * self.segment_length
+                mapped_list.append((sample_idx, start / self.sampling_rate,
+                                    (start + self.segment_length) / self.sampling_rate))
         return mapped_list
 
     def __len__(self):
         return len(self.mapped_list)
 
-    def load_wav_to_torch(self, audiopath, start_time=None, end_time=None):
+    def _read_segment(self, audiopath, start):
+        # Native-rate PCM and FLAC support frame-accurate seeks. For other
+        # decoders or sample rates keep the full waveform as resampler context.
+        try:
+            with sf.SoundFile(audiopath) as source:
+                if (source.samplerate == self.sampling_rate
+                        and source.format in ("WAV", "WAVEX", "FLAC", "AIFF")
+                        and source.seekable()):
+                    source.seek(min(start, len(source)))
+                    samples = source.read(self.segment_length, dtype="float32", always_2d=True)
+                    return samples.mean(axis=1)
+        except (OSError, RuntimeError):
+            # librosa can also open inputs through its alternate decoder.
+            pass
+
         audio, sr = librosa.load(audiopath, sr=None)
-        if len(audio.shape) != 1:
-            audio = librosa.to_mono(audio.T)  # (L, 2) -> (2, L) -> mono-channel
         if sr != self.sampling_rate:
             audio = librosa.resample(audio, orig_sr=sr, target_sr=self.sampling_rate)
+        return audio[start:start + self.segment_length]
 
-        crop_start = floor(start_time * self.sampling_rate)
-        crop_start = max(0, min(crop_start, len(audio) - self.segment_length))
-
-        audio = audio[crop_start:crop_start+self.segment_length]
+    def load_wav_to_torch(self, audiopath, start_time=None, end_time=None):
+        crop_start = max(0, round((start_time or 0) * self.sampling_rate))
+        audio = self._read_segment(audiopath, crop_start)
         if len(audio) < self.segment_length:
             audio = np.append(audio, [0] * (self.segment_length - len(audio)))
 
